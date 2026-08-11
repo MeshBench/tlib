@@ -1045,7 +1045,15 @@ static inline bool is_cpu_event_pending(CPUState *env)
     bool event_pending = env->sev_pending;
 #ifdef TARGET_PROTO_ARM_M
     //  Any exception entering the Pending state if SEVONPEND in the System Control Register is set.
-    event_pending |= env->sev_on_pending && tlib_nvic_get_pending_masked_irq();
+    //
+    //  Any, including disabled ones: DDI0403E B1.5.17 makes the event depend on
+    //  an exception entering the pending state and not on whether it could be
+    //  taken. tlib_nvic_get_pending_masked_irq() answers the narrower question -
+    //  is there a pending exception this CPU would accept - so firmware that
+    //  sleeps on WFE waiting for a deliberately disabled interrupt to pend never
+    //  woke. That idiom is common: set SEVONPEND, WFE, then read ISPR and handle
+    //  it in thread mode without taking the interrupt at all.
+    event_pending |= env->sev_on_pending && tlib_nvic_get_pending_irq();
     //  An asynchronous exception at a priority that preempts any currently active exceptions.
     event_pending |= is_interrupt_pending(env, CPU_INTERRUPT_HARD);
 #else
