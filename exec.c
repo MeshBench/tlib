@@ -1257,7 +1257,7 @@ void clear_interrupt_pending(CPUState *env, int mask)
 static void handle_interrupt(CPUState *env, int mask)
 {
     set_interrupt_pending(env, mask);
-    env->exit_request = 1;
+    __sync_bool_compare_and_swap(&env->exit_request, 0, EXIT_REQUEST_INTERRUPT);
 }
 
 CPUInterruptHandler cpu_interrupt_handler = handle_interrupt;

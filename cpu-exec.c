@@ -331,6 +331,14 @@ void cpu_exec_epilogue(CPUState *env);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wclobbered"
 #endif
+/* True, and the request cleared, when the only reason to stop is an interrupt
+   that cpu_exec can take itself - see EXIT_REQUEST_INTERRUPT. */
+static inline bool only_an_interrupt_asked_to_exit(CPUState *env)
+{
+    return env->exit_request == EXIT_REQUEST_INTERRUPT && env->exception_index < 0 &&
+           __sync_bool_compare_and_swap(&env->exit_request, EXIT_REQUEST_INTERRUPT, 0);
+}
+
 int cpu_exec(CPUState *env)
 {
     int ret, interrupt_request;
@@ -442,6 +450,10 @@ int cpu_exec(CPUState *env)
                     env->exit_request = 1;
                 }
                 if(unlikely(env->exit_request)) {
+                    if(only_an_interrupt_asked_to_exit(env)) {
+                        next_tb = 0;
+                        continue;
+                    }
                     env->exception_index = EXCP_INTERRUPT;
                     cpu_loop_exit_without_hook(env);
                 }
@@ -487,6 +499,10 @@ int cpu_exec(CPUState *env)
                         /* Restore PC.  */
                         cpu_pc_from_tb(env, tb);
                         next_tb = 0;
+                        if(!env->tb_restart_request && only_an_interrupt_asked_to_exit(env)) {
+                            env->current_tb = NULL;
+                            continue;
+                        }
                         env->exception_index = EXCP_INTERRUPT;
                         cpu_loop_exit_without_hook(env);
                     }
