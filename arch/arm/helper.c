@@ -1981,15 +1981,17 @@ static void do_interrupt_v7m(CPUState *env)
         lr ^= ARM_EXC_RETURN_NFPCA_MASK;
     }
 
-    env->v7m.exception = tlib_nvic_acknowledge_irq();
-    acknowledged_exception = env->v7m.exception;
-    active_exception = acknowledged_exception;
-    if(env->v7m.exception == 0) {
+    acknowledged_exception = tlib_nvic_acknowledge_irq();
+    if(acknowledged_exception == 0) {
         //  We were notified of an IRQ but there isn't one anymore - this can happen if the interrupt was triggered right
-        //  before an instruction (eg. a write to BASEPRI) that makes us ignore the interrupt
+        //  before an instruction (eg. a write to BASEPRI) that makes us ignore the interrupt.
+        //  Nothing is taken, so the exception being handled is still the current one: writing the zero into
+        //  v7m.exception would put a running handler into Thread mode, and its EXC_RETURN would then be a branch.
         tlib_printf(LOG_LEVEL_DEBUG, "Spurious NVIC IRQ ignored");
         return;
     }
+    env->v7m.exception = acknowledged_exception;
+    active_exception = acknowledged_exception;
 
     if(env->v7m.has_trustzone) {
         /* There are two most relevant bits here
