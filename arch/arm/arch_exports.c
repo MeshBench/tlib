@@ -303,6 +303,36 @@ uint32_t tlib_get_faultmask(bool secure)
 
 EXC_INT_1(uint32_t, tlib_get_faultmask, bool, secure)
 
+/* Where PRIMASK and FAULTMASK live, both banks, for a caller that reads them
+   often enough that a call per read costs more than the read: the NVIC asks
+   for both every time it weighs a pending exception. */
+uint64_t tlib_get_primask_address(void)
+{
+    return (uintptr_t)&cpu->v7m.primask[0];
+}
+
+EXC_INT_0(uint64_t, tlib_get_primask_address)
+
+uint64_t tlib_get_faultmask_address(void)
+{
+    return (uintptr_t)&cpu->v7m.faultmask[0];
+}
+
+EXC_INT_0(uint64_t, tlib_get_faultmask_address)
+
+/* Set when this is the only CPU an event has to reach. SEV then sets this
+   CPU's own event register here, without asking the machine to reach the
+   others: an idle loop of SEV; WFE; WFE runs it a hundred thousand times a
+   second. */
+bool sev_local_only;
+
+void tlib_set_sev_local_only(int32_t value)
+{
+    sev_local_only = value != 0;
+}
+
+EXC_VOID_1(tlib_set_sev_local_only, int32_t, value)
+
 void tlib_set_fault_status(uint32_t value, bool secure)
 {
     cpu->v7m.fault_status[secure] = value & ~BUS_FAULT_STATUS_MASK;
@@ -415,6 +445,16 @@ void tlib_enable_mpu(int32_t enabled)
     if(!!enabled != (cpu->cp15.c1_sys & 1)) {
         cpu->cp15.c1_sys ^= 1;
         tlb_flush(cpu, 1, false);
+#ifdef TARGET_PROTO_ARM_M
+        /* Blocks chained across pages while the MPU was off never had their
+           targets' execute permission checked; see gen_goto_tb. */
+        if(enabled) {
+            /* Usually reached from an MPU_CTRL write in the middle of a block,
+               where flushing would pull the running code out from under it. */
+            cpu->tb_flush_request = 1;
+            cpu->tb_restart_request = 1;
+        }
+#endif
     }
 }
 

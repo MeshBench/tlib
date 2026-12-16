@@ -82,6 +82,7 @@ typedef struct TCGReg128 {
 #endif
 
 /* optional instructions */
+#define TCG_TARGET_HAS_goto_ptr 1
 #define TCG_TARGET_HAS_andc_i32                              0
 #define TCG_TARGET_HAS_bswap16_i32                           1
 #define TCG_TARGET_HAS_bswap32_i32                           1

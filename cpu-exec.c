@@ -459,6 +459,11 @@ int cpu_exec(CPUState *env)
                 }
                 if(unlikely(env->tb_restart_request)) {
                     env->tb_restart_request = 0;
+                    if(env->tb_flush_request) {
+                        env->tb_flush_request = 0;
+                        tb_flush(env);
+                        next_tb = 0;
+                    }
                     cpu_loop_exit_without_hook(env);
                 }
 

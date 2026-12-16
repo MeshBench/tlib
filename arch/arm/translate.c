@@ -261,6 +261,65 @@ static inline void gen_set_cpsr(TCGv var, uint32_t mask)
 /* Set NZCV flags from the high 4 bits of var.  */
 #define gen_set_nzcv(var) gen_set_cpsr(var, CPSR_NZCV)
 
+/* ADDS/SUBS/CMP/CMN set the flags as the add_cc and sub_cc helpers do, but
+ * inline: a helper call per compare was 3% of the time spent running a
+ * FreeRTOS firmware's idle loop. The result goes through its own temporary
+ * because the destination may be one of the operands. */
+static void gen_sub_cc_inline(TCGv_i32 dest, TCGv_i32 a, TCGv_i32 b)
+{
+    TCGv_i32 result = tcg_temp_new_i32();
+    TCGv_i32 tmp = tcg_temp_new_i32();
+    TCGv_i32 tmp2 = tcg_temp_new_i32();
+    tcg_gen_sub_i32(result, a, b);
+    tcg_gen_st_i32(result, cpu_env, offsetof(CPUState, NF));
+    tcg_gen_st_i32(result, cpu_env, offsetof(CPUState, ZF));
+    /* C = carry out of a + ~b + 1 = bit 31 of (a & ~b) | ((a | ~b) & ~result) */
+    tcg_gen_not_i32(tmp2, b);
+    tcg_gen_or_i32(tmp, a, tmp2);
+    tcg_gen_and_i32(tmp2, a, tmp2);
+    tcg_gen_andc_i32(tmp, tmp, result);
+    tcg_gen_or_i32(tmp, tmp, tmp2);
+    tcg_gen_shri_i32(tmp, tmp, 31);
+    tcg_gen_st_i32(tmp, cpu_env, offsetof(CPUState, CF));
+    tcg_gen_xor_i32(tmp, a, b);
+    tcg_gen_xor_i32(tmp2, a, result);
+    tcg_gen_and_i32(tmp, tmp, tmp2);
+    tcg_gen_st_i32(tmp, cpu_env, offsetof(CPUState, VF));
+    tcg_gen_mov_i32(dest, result);
+    tcg_temp_free_i32(tmp2);
+    tcg_temp_free_i32(tmp);
+    tcg_temp_free_i32(result);
+}
+
+static void gen_add_cc_inline(TCGv_i32 dest, TCGv_i32 a, TCGv_i32 b)
+{
+    TCGv_i32 result = tcg_temp_new_i32();
+    TCGv_i32 tmp = tcg_temp_new_i32();
+    TCGv_i32 tmp2 = tcg_temp_new_i32();
+    tcg_gen_add_i32(result, a, b);
+    tcg_gen_st_i32(result, cpu_env, offsetof(CPUState, NF));
+    tcg_gen_st_i32(result, cpu_env, offsetof(CPUState, ZF));
+    /* C = carry out of a + b = bit 31 of (a & b) | ((a | b) & ~result) */
+    tcg_gen_or_i32(tmp, a, b);
+    tcg_gen_andc_i32(tmp, tmp, result);
+    tcg_gen_and_i32(tmp2, a, b);
+    tcg_gen_or_i32(tmp, tmp, tmp2);
+    tcg_gen_shri_i32(tmp, tmp, 31);
+    tcg_gen_st_i32(tmp, cpu_env, offsetof(CPUState, CF));
+    tcg_gen_xor_i32(tmp, a, b);
+    tcg_gen_not_i32(tmp, tmp);
+    tcg_gen_xor_i32(tmp2, a, result);
+    tcg_gen_and_i32(tmp, tmp, tmp2);
+    tcg_gen_st_i32(tmp, cpu_env, offsetof(CPUState, VF));
+    tcg_gen_mov_i32(dest, result);
+    tcg_temp_free_i32(tmp2);
+    tcg_temp_free_i32(tmp);
+    tcg_temp_free_i32(result);
+}
+
+#define gen_helper_sub_cc gen_sub_cc_inline
+#define gen_helper_add_cc gen_add_cc_inline
+
 static void gen_exception(int excp)
 {
     TCGv tmp = tcg_temp_new_i32();
@@ -4328,17 +4387,45 @@ static int disas_vfp_insn(CPUState *env, DisasContext *s, uint32_t insn)
     return 0;
 }
 
+/* Chaining is normally kept within a page because a page's mapping or
+   permissions could change under a chained jump. A Cortex-M without TrustZone
+   and with its MPU off maps every address to itself with every permission, so
+   the only way a target goes stale is its code changing, and invalidating a
+   block unlinks every jump into it. Turning the MPU on flushes all blocks (see
+   tlib_enable_mpu). Pages are 1 KB, so without this most calls left the
+   translated code to look their target up. */
+static inline bool can_chain_across_pages(void)
+{
+#ifdef TARGET_PROTO_ARM_M
+    return !cpu->v7m.has_trustzone && !arm_feature(cpu, ARM_FEATURE_V8) && (cpu->cp15.c1_sys & 1) == 0;
+#else
+    return false;
+#endif
+}
+
 static inline void gen_goto_tb(DisasContext *s, int n, uint32_t dest)
 {
     TranslationBlock *tb;
 
     tb = s->base.tb;
-    if((tb->pc & TARGET_PAGE_MASK) == (dest & TARGET_PAGE_MASK)) {
+    if((tb->pc & TARGET_PAGE_MASK) == (dest & TARGET_PAGE_MASK) || can_chain_across_pages()) {
         tcg_gen_goto_tb(n);
         gen_set_pc_im(dest);
         gen_exit_tb(tb, n);
     } else {
         gen_set_pc_im(dest);
+#if TCG_TARGET_HAS_goto_ptr && TCG_TARGET_REG_BITS == 64
+        /* A block on another page cannot be chained to, but it need not cost a
+           trip through the main loop either. Pages are 1 KB here, so most calls
+           land on another page: that was a billion main-loop passes a run. */
+        if(!cpu->block_finished_hook_present) {
+            TCGv_ptr next = tcg_temp_new_ptr();
+            gen_helper_lookup_tb_ptr(next);
+            tcg_gen_goto_ptr(next);
+            tcg_temp_free_ptr(next);
+            return;
+        }
+#endif
         gen_exit_tb_no_chaining(tb);
     }
 }
@@ -16596,8 +16683,21 @@ uint32_t gen_intermediate_code_epilogue(CPUState *env, DisasContextBase *base)
             gen_goto_tb(dc, 1, dc->base.pc);
             break;
         default:
+            gen_exit_tb_no_chaining(dc->base.tb);
+            break;
         case DISAS_JUMP:
         case DISAS_UPDATE:
+#if TCG_TARGET_HAS_goto_ptr && TCG_TARGET_REG_BITS == 64
+            /* Look the next TB up here and jump straight to it; the helper
+               sends us back to the main loop when that has work to do. */
+            if(!cpu->block_finished_hook_present) {
+                TCGv_ptr next = tcg_temp_new_ptr();
+                gen_helper_lookup_tb_ptr(next);
+                tcg_gen_goto_ptr(next);
+                tcg_temp_free_ptr(next);
+                break;
+            }
+#endif
             /* indicate that the hash table must be used to find the next TB */
             gen_exit_tb_no_chaining(dc->base.tb);
             break;

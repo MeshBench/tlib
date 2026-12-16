@@ -19,6 +19,7 @@
 #include "cpu.h"
 #include "softmmu_exec.h"
 #include "helper.h"
+#include "tlib-alloc.h"
 
 #define SIGNBIT   (uint32_t)0x80000000
 #define SIGNBIT64 ((uint64_t)1 << 63)
@@ -278,6 +279,42 @@ void HELPER(set_user_reg)(uint32_t regno, uint32_t val)
 /* ??? Flag setting arithmetic is awkward because we need to do comparisons.
    The only way to do that in TCG is a conditional branch, which clobbers
    all our temporaries.  For now implement these as helper functions.  */
+
+extern int tb_invalidated_flag;
+extern void *tcg_goto_ptr_exit;
+void flush_dirty_addresses_list(void);
+
+/* Where a block ending in an indirect jump (BX, POP {pc}, a write to the PC)
+ * goes next: straight to the next block's code when it is already in the jump
+ * cache and the main loop has nothing else to do, otherwise back to the main
+ * loop. The next block's header still checks exit requests and the
+ * instruction limit, as it does for blocks chained by goto_tb. */
+void *HELPER(lookup_tb_ptr)(void)
+{
+    if(env->interrupt_request || env->exit_request || env->exception_index >= 0 || env->mmu_fault ||
+       env->tb_restart_request || env->chaining_disabled || env->block_finished_hook_present || env->tb_cache_disabled ||
+       tb_invalidated_flag || env->instructions_count_value == env->instructions_count_limit) {
+        return tcg_goto_ptr_exit;
+    }
+#ifdef TARGET_PROTO_ARM_M
+    /* Exception and secure-function returns are done by the main loop. */
+    if(env->regs[15] >= ARM_M_FNC_RETURN_MIN) {
+        return tcg_goto_ptr_exit;
+    }
+#endif
+    target_ulong pc, cs_base;
+    int flags;
+    cpu_get_tb_cpu_state(env, &pc, &cs_base, &flags);
+    TranslationBlock *tb = env->tb_jmp_cache[tb_jmp_cache_hash_func(pc)];
+    uint32_t max_icount = env->instructions_count_limit - env->instructions_count_value;
+    if(!tb || tb->pc != pc || tb->cs_base != cs_base || tb->flags != flags || (tb->was_cut && tb->icount < max_icount) ||
+       tb->icount > max_icount) {
+        return tcg_goto_ptr_exit;
+    }
+    /* The main loop does this after every block that returns to it. */
+    flush_dirty_addresses_list();
+    return rw_ptr_to_rx(tb->tc_ptr);
+}
 
 uint32_t HELPER(add_cc)(uint32_t a, uint32_t b)
 {

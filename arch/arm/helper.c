@@ -928,6 +928,23 @@ static int v7m_exception_number_with_security(CPUState *env, int exception, bool
 
 static void v7m_enter_lockup(CPUState *env, bool clear_itstate);
 
+/* get_phys_addr for exception stacking and lazy FP state, which ask once per
+ * word. Without TrustZone or an MPU the answer is the address itself, and the
+ * call alone - a large frame to set up for the general case - cost more than
+ * the store it was asked about. */
+static inline int get_phys_addr_stack(CPUState *env, uint32_t address, bool is_secure, int access_type, bool is_user,
+                                      uint32_t *phys_ptr, int *prot, target_ulong *page_size, bool no_page_fault)
+{
+    if(likely(!env->v7m.has_trustzone && !arm_feature(env, ARM_FEATURE_V8) && (env->cp15.c1_sys & 1) == 0 &&
+              address >= 0x02000000)) {
+        *phys_ptr = address;
+        *prot = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
+        *page_size = TARGET_PAGE_SIZE;
+        return TRANSLATE_SUCCESS;
+    }
+    return get_phys_addr(env, address, is_secure, access_type, is_user, phys_ptr, prot, page_size, no_page_fault);
+}
+
 static int v7m_push(CPUState *env, uint32_t val)
 {
     uint32_t phys_ptr = 0;
@@ -944,7 +961,7 @@ static int v7m_push(CPUState *env, uint32_t val)
     }
 
     int exception_index = env->exception_index;
-    ret = get_phys_addr(env, address, env->secure, ACCESS_DATA_STORE, !in_privileged_mode(env), &phys_ptr, &prot, &page_size,
+    ret = get_phys_addr_stack(env, address, env->secure, ACCESS_DATA_STORE, !in_privileged_mode(env), &phys_ptr, &prot, &page_size,
                         false);
     if(ret == TRANSLATE_SUCCESS) {
         stl_phys(env->regs[13], val);
@@ -996,7 +1013,7 @@ static uint32_t v7m_pop_exception_frame(CPUState *env, bool is_user)
         target_ulong page_size = 0;
         int prot = 0;
         int exception_index = env->exception_index;
-        int ret = get_phys_addr(env, env->regs[13], env->secure, ACCESS_DATA_LOAD, is_user, &phys_ptr, &prot, &page_size, false);
+        int ret = get_phys_addr_stack(env, env->regs[13], env->secure, ACCESS_DATA_LOAD, is_user, &phys_ptr, &prot, &page_size, false);
         if(ret == TRANSLATE_SUCCESS) {
             val = ldl_phys(phys_ptr);
         } else if(env->exception_index == EXCP_SECURE) {
@@ -1510,7 +1527,7 @@ static inline bool lsp_store_helper(CPUState *env, uint32_t *address, uint32_t v
     target_ulong page_size = 0;
     int prot = 0;
 
-    int ret = get_phys_addr(env, *address, is_secure, ACCESS_DATA_STORE, is_user, &phys_ptr, &prot, &page_size, false);
+    int ret = get_phys_addr_stack(env, *address, is_secure, ACCESS_DATA_STORE, is_user, &phys_ptr, &prot, &page_size, false);
     if(ret == TRANSLATE_SUCCESS) {
         stl_phys(*address, val);
         if(env->v7m.exception_phase_fault != 0) {
@@ -1669,7 +1686,11 @@ static inline void fpccr_update(CPUState *env, uint32_t frameptr, int original_e
      * before stacking, so the callback evaluates the priority with the
      * acknowledged original exception temporarily hidden. */
     uint32_t ready_ns = tlib_nvic_get_fpccr_ready_bits(original_exception, M_REG_NS);
-    uint32_t ready_s = tlib_nvic_get_fpccr_ready_bits(original_exception, M_REG_S);
+    /* Without TrustZone the two banks differ only in the Secure bank's banked
+     * bits, which nothing reads, and the common bits do not depend on the bank:
+     * one question is enough, and it is asked on every exception entry. */
+    uint32_t ready_s =
+        env->v7m.has_trustzone ? tlib_nvic_get_fpccr_ready_bits(original_exception, M_REG_S) : ready_ns;
     uint32_t common_ready_mask = FIELD_MASK(V7M_FPCCR, HFRDY) | FIELD_MASK(V7M_FPCCR, BFRDY) | FIELD_MASK(V7M_FPCCR, SFRDY) |
                                  FIELD_MASK(V7M_FPCCR, MONRDY);
     uint32_t banked_ready_mask = FIELD_MASK(V7M_FPCCR, MMRDY) | FIELD_MASK(V7M_FPCCR, UFRDY);
@@ -3446,6 +3467,18 @@ inline int get_phys_addr(CPUState *env, uint32_t address, bool is_secure, int ac
         address += env->cp15.c13_fcse;
     }
 
+#ifdef TARGET_PROTO_ARM_M
+    /* No security attribution and no MPU: every branch below comes to this.
+     * Exception entry and return ask once per stacked word, and a Cortex-M4
+     * under an RTOS takes hundreds of thousands of exceptions a second. */
+    if(likely(!env->v7m.has_trustzone && !arm_feature(env, ARM_FEATURE_V8) && (env->cp15.c1_sys & 1) == 0)) {
+        *phys_ptr = address;
+        *prot = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
+        *page_size = TARGET_PAGE_SIZE;
+        return TRANSLATE_SUCCESS;
+    }
+#endif
+
     /* Resulting `page_size` should be a minimum of IDAU/SAU and MPU `page_size`.
      *
      * Generally it's a little tricky because in case no region was matched we still need to know
@@ -4999,7 +5032,7 @@ static inline bool vlstm_store_helper(CPUState *env, uint32_t *address, uint64_t
     target_ulong page_size = 0;
     int prot = 0;
 
-    int ret = get_phys_addr(env, *address, env->secure, ACCESS_DATA_STORE, !in_privileged_mode(env), &phys_ptr, &prot, &page_size,
+    int ret = get_phys_addr_stack(env, *address, env->secure, ACCESS_DATA_STORE, !in_privileged_mode(env), &phys_ptr, &prot, &page_size,
                             false);
     if(ret == TRANSLATE_SUCCESS) {
         stq_phys(*address, val);
@@ -5016,7 +5049,7 @@ static inline bool vlldm_load_helper(CPUState *env, uint32_t *address, uint64_t 
     target_ulong page_size = 0;
     int prot = 0;
 
-    int ret = get_phys_addr(env, *address, env->secure, ACCESS_DATA_LOAD, !in_privileged_mode(env), &phys_ptr, &prot, &page_size,
+    int ret = get_phys_addr_stack(env, *address, env->secure, ACCESS_DATA_LOAD, !in_privileged_mode(env), &phys_ptr, &prot, &page_size,
                             false);
     if(ret == TRANSLATE_SUCCESS) {
         *val = ldq_phys(*address);
@@ -5138,8 +5171,14 @@ void tlib_arch_dispose()
     ttable_remove(cpu->cp_regs);
 }
 
+extern bool sev_local_only;
+
 void HELPER(set_system_event)(void)
 {
+    if(sev_local_only) {
+        cpu->sev_pending = 1;
+        return;
+    }
     tlib_set_system_event(1);
 }
 
