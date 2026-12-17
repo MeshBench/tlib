@@ -5171,14 +5171,22 @@ void tlib_arch_dispose()
     ttable_remove(cpu->cp_regs);
 }
 
+#ifdef TARGET_PROTO_ARM_M
+/* Defined beside its setter in arch_exports.c, which has it for M-profile
+   cores only. Referring to it from an A-profile build links on Linux, where a
+   shared library may leave a symbol undefined, and fails on macOS and
+   Windows, where it may not. */
 extern bool sev_local_only;
+#endif
 
 void HELPER(set_system_event)(void)
 {
+#ifdef TARGET_PROTO_ARM_M
     if(sev_local_only) {
         cpu->sev_pending = 1;
         return;
     }
+#endif
     tlib_set_system_event(1);
 }
 
