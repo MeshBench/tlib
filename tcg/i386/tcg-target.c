@@ -86,7 +86,6 @@ static inline TCGReg128 tcg_new_reg_128(TCGReg high, TCGReg low)
 }
 
 static uint8_t *tb_ret_addr;
-void *tcg_goto_ptr_exit;
 
 static void patch_reloc(uint8_t *code_ptr, int type, tcg_target_long value, tcg_target_long addend)
 {
