@@ -13089,7 +13089,11 @@ static int disas_thumb2_insn(CPUState *env, DisasContext *s, uint16_t insn_hw1)
                 uint8_t op0 = (insn >> 15) & 0x1;
                 uint8_t op1 = (insn >> 12) & 0x3;
 
-                if(op0 == 0 && rm != 0xd && rm != 0xf) {
+                //  SP and PC as Rm are the MVE long shifts only on v8.1-M. Before
+                //  it, "mov.w r0, sp" is an ordinary move, and Nordic's
+                //  SoftDevice uses it the moment it configures Bluetooth.
+                bool mve_shift_rm = (rm == 0xd || rm == 0xf) && arm_feature(env, ARM_FEATURE_V8_1M);
+                if(op0 == 0 && !mve_shift_rm) {
                     tmp = load_reg(s, rn);
                     tmp2 = load_reg(s, rm);
                     gen_arm_shift_im(tmp2, shiftop, shift, logic_cc);
