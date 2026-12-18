@@ -89,6 +89,7 @@ uint64_t tlib_read_quad_word(uint64_t address, uint64_t cpustate);
 void tlib_write_byte(uint64_t address, uint64_t value, uint64_t cpustate);
 void tlib_write_word(uint64_t address, uint64_t value, uint64_t cpustate);
 void tlib_write_double_word(uint64_t address, uint64_t value, uint64_t cpustate);
+void tlib_mmio_direct_write(int32_t index, uint32_t value);
 void tlib_write_quad_word(uint64_t address, uint64_t value, uint64_t cpustate);
 void *tlib_guest_offset_to_host_ptr(uint64_t offset);
 int32_t tlib_mmu_fault_external_handler(uint64_t addr, int32_t access_type, uint64_t window_id, int32_t first_try);

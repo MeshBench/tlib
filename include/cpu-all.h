@@ -654,6 +654,26 @@ static inline uint64_t instructions_to_cycles(CPUState *env, uint64_t instructio
 void configure_read_caching(uint64_t address, uint64_t lower_address_count, uint64_t upper_address_count);
 void configure_write_caching(uint64_t address, uint64_t lower_address_count, uint64_t upper_address_count);
 
+/* MMIO words answered from host memory the peripheral model keeps current, so
+ * a status register the firmware polls costs a load rather than a call into
+ * the model. See tlib_add_mmio_shadow. */
+#define MAX_MMIO_SHADOWS 8
+typedef struct {
+    uint64_t address;
+    volatile uint32_t *value;
+} MmioShadow;
+extern MmioShadow mmio_shadows[MAX_MMIO_SHADOWS];
+extern int mmio_shadow_count;
+
+/* MMIO words whose 32-bit writes go straight to one handler in the model,
+ * past the bus. See tlib_add_mmio_direct_write. */
+extern uint64_t mmio_direct_writes[MAX_MMIO_SHADOWS];
+
+/* Forget the RAM page ldl_phys and stl_phys last resolved. Called wherever the
+ * physical map or the host memory behind it changes. */
+void phys_ram_memo_invalidate(void);
+extern int mmio_direct_write_count;
+
 static inline void cpu_sync_instructions_count(CPUState *cpu)
 {
     cpu->instructions_count_value += cpu->instructions_count_declaration;

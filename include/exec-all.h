@@ -44,6 +44,13 @@ typedef ram_addr_t tb_page_addr_t;
 #define EXIT_TB_JUMP    1
 #define EXIT_TB_FORCE   2
 
+/* exit_request is 1 when the execution loop has to return to its caller, for a
+   pause, a sync, the end of the instruction budget. An interrupt raised while
+   running sets it to EXIT_REQUEST_INTERRUPT instead, unless something else has
+   already asked: the block chain still has to stop so the interrupt is seen,
+   but cpu_exec can take it in place, with no round trip through the caller. */
+#define EXIT_REQUEST_INTERRUPT 2
+
 struct TranslationBlock;
 typedef struct TranslationBlock TranslationBlock;
 

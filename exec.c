@@ -1253,11 +1253,13 @@ void clear_interrupt_pending(CPUState *env, int mask)
     __atomic_and_fetch(&env->interrupt_request, ~mask, __ATOMIC_SEQ_CST);
 }
 
-/* mask must never be zero, except for A20 change call */
+/* mask must never be zero, except for A20 change call. TranslationCPU repeats
+   these two operations from C# (see tlib_get_interrupt_request_address); keep
+   the two in step. */
 static void handle_interrupt(CPUState *env, int mask)
 {
     set_interrupt_pending(env, mask);
-    env->exit_request = 1;
+    __sync_bool_compare_and_swap(&env->exit_request, 0, EXIT_REQUEST_INTERRUPT);
 }
 
 CPUInterruptHandler cpu_interrupt_handler = handle_interrupt;
@@ -1805,6 +1807,7 @@ void tlb_set_page(CPUState *env, target_ulong vaddr, target_phys_addr_t paddr, i
 void cpu_register_physical_memory_log(target_phys_addr_t start_addr, ram_addr_t size, ram_addr_t phys_offset,
                                       ram_addr_t region_offset, bool log_dirty)
 {
+    phys_ram_memo_invalidate();
     target_phys_addr_t addr, end_addr;
     PhysPageDesc *p;
 
@@ -2046,13 +2049,51 @@ void cpu_physical_memory_write_rom(target_phys_addr_t addr, const uint8_t *buf, 
 }
 
 /* warning: addr must be aligned */
+/* The RAM page ldl_phys and stl_phys last resolved. A Cortex-M pushes eight
+ * to twenty-six words on every exception entry and pops them on return, all
+ * on one or two stack pages, and each word otherwise walks the physical page
+ * table and the host block list. */
+static struct {
+    target_phys_addr_t page;
+    PhysPageDesc *desc;
+    uint8_t *host;
+} ram_memo = { (target_phys_addr_t)-1, NULL, NULL };
+
+void phys_ram_memo_invalidate(void)
+{
+    ram_memo.page = (target_phys_addr_t)-1;
+}
+
+static inline PhysPageDesc *ram_memo_lookup(target_phys_addr_t addr, uint8_t **host)
+{
+    if(likely((addr >> TARGET_PAGE_BITS) == ram_memo.page)) {
+        *host = ram_memo.host;
+        return ram_memo.desc;
+    }
+    PhysPageDesc *p = phys_page_find(addr >> TARGET_PAGE_BITS);
+    if(!p || (p->phys_offset & ~TARGET_PAGE_MASK) != IO_MEM_RAM) {
+        return NULL;
+    }
+    ram_memo.page = addr >> TARGET_PAGE_BITS;
+    ram_memo.desc = p;
+    ram_memo.host = *host = get_ram_ptr(p->phys_offset & TARGET_PAGE_MASK);
+    return p;
+}
+
 static uint32_t ldl_phys_aligned(target_phys_addr_t addr)
 {
     uint8_t *ptr;
     uint32_t val;
     ram_addr_t pd;
     PhysPageDesc *p;
-    uint64_t cpustate = cpu_get_state_for_memory_transaction(env, addr, ACCESS_DATA_LOAD);
+    /* Only a peripheral access needs the CPU state; RAM - the stack, on every
+       exception entry and return - does not. */
+    const target_phys_addr_t transaction_addr = addr;
+    uint8_t *host;
+
+    if(ram_memo_lookup(addr, &host)) {
+        return ldl_p(host + (addr & ~TARGET_PAGE_MASK));
+    }
 
     p = phys_page_find(addr >> TARGET_PAGE_BITS);
     if(!p) {
@@ -2066,7 +2107,7 @@ static uint32_t ldl_phys_aligned(target_phys_addr_t addr)
         if(p) {
             addr = (addr & ~TARGET_PAGE_MASK) + p->region_offset;
         }
-        val = tlib_read_double_word(addr, cpustate);
+        val = tlib_read_double_word(addr, cpu_get_state_for_memory_transaction(env, transaction_addr, ACCESS_DATA_LOAD));
     } else {
         /* RAM case */
         ptr = get_ram_ptr(pd & TARGET_PAGE_MASK) + (addr & ~TARGET_PAGE_MASK);
@@ -2099,7 +2140,9 @@ static uint64_t ldq_phys_aligned(target_phys_addr_t addr)
     uint64_t val;
     ram_addr_t pd;
     PhysPageDesc *p;
-    uint64_t cpustate = cpu_get_state_for_memory_transaction(env, addr, ACCESS_DATA_LOAD);
+    /* Only a peripheral access needs the CPU state; RAM - the stack, on every
+       exception entry and return - does not. */
+    const target_phys_addr_t transaction_addr = addr;
 
     p = phys_page_find(addr >> TARGET_PAGE_BITS);
     if(!p) {
@@ -2113,7 +2156,7 @@ static uint64_t ldq_phys_aligned(target_phys_addr_t addr)
         if(p) {
             addr = (addr & ~TARGET_PAGE_MASK) + p->region_offset;
         }
-        val = tlib_read_quad_word(addr, cpustate);
+        val = tlib_read_quad_word(addr, cpu_get_state_for_memory_transaction(env, transaction_addr, ACCESS_DATA_LOAD));
     } else {
         /* RAM case */
         ptr = get_ram_ptr(pd & TARGET_PAGE_MASK) + (addr & ~TARGET_PAGE_MASK);
@@ -2161,7 +2204,9 @@ uint32_t lduw_phys(target_phys_addr_t addr)
     uint64_t val;
     ram_addr_t pd;
     PhysPageDesc *p;
-    uint64_t cpustate = cpu_get_state_for_memory_transaction(env, addr, ACCESS_DATA_LOAD);
+    /* Only a peripheral access needs the CPU state; RAM - the stack, on every
+       exception entry and return - does not. */
+    const target_phys_addr_t transaction_addr = addr;
 
     if(addr % 2 != 0) {
         tlib_abortf("lduw_phys address is not aligned: %lx", addr);
@@ -2179,7 +2224,7 @@ uint32_t lduw_phys(target_phys_addr_t addr)
         if(p) {
             addr = (addr & ~TARGET_PAGE_MASK) + p->region_offset;
         }
-        val = tlib_read_word(addr, cpustate);
+        val = tlib_read_word(addr, cpu_get_state_for_memory_transaction(env, transaction_addr, ACCESS_DATA_LOAD));
     } else {
         /* RAM case */
         ptr = get_ram_ptr(pd & TARGET_PAGE_MASK) + (addr & ~TARGET_PAGE_MASK);
@@ -2196,7 +2241,9 @@ void stl_phys_notdirty(target_phys_addr_t addr, uint32_t val)
     uint8_t *ptr;
     ram_addr_t pd;
     PhysPageDesc *p;
-    uint64_t cpustate = cpu_get_state_for_memory_transaction(env, addr, ACCESS_DATA_STORE);
+    /* Only a peripheral access needs the CPU state; RAM - the stack, on every
+       exception entry and return - does not. */
+    const target_phys_addr_t transaction_addr = addr;
 
     if(addr % 4 != 0) {
         tlib_abortf("stl_phys_notdirty address is not aligned: %lx", addr);
@@ -2213,7 +2260,7 @@ void stl_phys_notdirty(target_phys_addr_t addr, uint32_t val)
         if(p) {
             addr = (addr & ~TARGET_PAGE_MASK) + p->region_offset;
         }
-        tlib_write_double_word(addr, val, cpustate);
+        tlib_write_double_word(addr, val, cpu_get_state_for_memory_transaction(env, transaction_addr, ACCESS_DATA_STORE));
     } else {
         uintptr_t addr1 = (pd & TARGET_PAGE_MASK) + (addr & ~TARGET_PAGE_MASK);
         ptr = get_ram_ptr(addr1);
@@ -2231,7 +2278,9 @@ void stq_phys_notdirty(target_phys_addr_t addr, uint64_t val)
     uint8_t *ptr;
     ram_addr_t pd;
     PhysPageDesc *p;
-    uint64_t cpustate = cpu_get_state_for_memory_transaction(env, addr, ACCESS_DATA_STORE);
+    /* Only a peripheral access needs the CPU state; RAM - the stack, on every
+       exception entry and return - does not. */
+    const target_phys_addr_t transaction_addr = addr;
 
     if(addr % 8 != 0) {
         tlib_abortf("stq_phys_notdirty address is not aligned: %lx", addr);
@@ -2248,7 +2297,7 @@ void stq_phys_notdirty(target_phys_addr_t addr, uint64_t val)
         if(p) {
             addr = (addr & ~TARGET_PAGE_MASK) + p->region_offset;
         }
-        tlib_write_quad_word(addr, val, cpustate);
+        tlib_write_quad_word(addr, val, cpu_get_state_for_memory_transaction(env, transaction_addr, ACCESS_DATA_STORE));
     } else {
         ptr = get_ram_ptr(pd & TARGET_PAGE_MASK) + (addr & ~TARGET_PAGE_MASK);
         stq_p(ptr, val);
@@ -2261,7 +2310,21 @@ static void stl_phys_aligned(target_phys_addr_t addr, uint32_t val)
     uint8_t *ptr;
     ram_addr_t pd;
     PhysPageDesc *p;
-    uint64_t cpustate = cpu_get_state_for_memory_transaction(env, addr, ACCESS_DATA_STORE);
+    /* Only a peripheral access needs the CPU state; RAM - the stack, on every
+       exception entry and return - does not. */
+    const target_phys_addr_t transaction_addr = addr;
+    uint8_t *host;
+
+    p = ram_memo_lookup(addr, &host);
+    if(p) {
+        stl_p(host + (addr & ~TARGET_PAGE_MASK), val);
+        if(!p->flags.dirty) {
+            /* invalidate code */
+            uintptr_t addr1 = (p->phys_offset & TARGET_PAGE_MASK) + (addr & ~TARGET_PAGE_MASK);
+            tb_invalidate_phys_page_range(addr1, addr1 + 4, 1);
+        }
+        return;
+    }
 
     p = phys_page_find(addr >> TARGET_PAGE_BITS);
     if(!p) {
@@ -2274,7 +2337,7 @@ static void stl_phys_aligned(target_phys_addr_t addr, uint32_t val)
         if(p) {
             addr = (addr & ~TARGET_PAGE_MASK) + p->region_offset;
         }
-        tlib_write_double_word(addr, val, cpustate);
+        tlib_write_double_word(addr, val, cpu_get_state_for_memory_transaction(env, transaction_addr, ACCESS_DATA_STORE));
     } else {
         uintptr_t addr1;
         addr1 = (pd & TARGET_PAGE_MASK) + (addr & ~TARGET_PAGE_MASK);
@@ -2312,7 +2375,9 @@ void stw_phys(target_phys_addr_t addr, uint32_t val)
     uint8_t *ptr;
     ram_addr_t pd;
     PhysPageDesc *p;
-    uint64_t cpustate = cpu_get_state_for_memory_transaction(env, addr, ACCESS_DATA_STORE);
+    /* Only a peripheral access needs the CPU state; RAM - the stack, on every
+       exception entry and return - does not. */
+    const target_phys_addr_t transaction_addr = addr;
 
     if(addr % 2 != 0) {
         tlib_abortf("stw_phys address is not aligned: %lx", addr);
@@ -2329,7 +2394,7 @@ void stw_phys(target_phys_addr_t addr, uint32_t val)
         if(p) {
             addr = (addr & ~TARGET_PAGE_MASK) + p->region_offset;
         }
-        tlib_write_word(addr, val, cpustate);
+        tlib_write_word(addr, val, cpu_get_state_for_memory_transaction(env, transaction_addr, ACCESS_DATA_STORE));
     } else {
         uintptr_t addr1;
         addr1 = (pd & TARGET_PAGE_MASK) + (addr & ~TARGET_PAGE_MASK);

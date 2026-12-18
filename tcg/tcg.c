@@ -184,6 +184,11 @@ int gen_new_label(void)
     return idx;
 }
 
+/* Where a goto_ptr with nowhere to go jumps: set by a backend that has
+   goto_ptr, and defined here so the helpers that return it link on the hosts
+   whose backend has not - they are never called there. */
+void *tcg_goto_ptr_exit;
+
 #include "tcg-target.c"
 
 /* pool based memory allocation */

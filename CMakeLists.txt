@@ -81,6 +81,15 @@ elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
         add_definitions(-fomit-frame-pointer)
 endif()
 
+if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug" AND HOST_ARCH STREQUAL "i386" AND NOT CMAKE_C_COMPILER_ID MATCHES "AppleClang")
+    # Several distributions turn stack protection and control-flow protection
+    # on by default. Here they put a canary and an endbr64 in every helper the
+    # translated code calls - several billion calls a minute under an RTOS -
+    # and guard nothing a guest can reach. Without semantic interposition the
+    # library's calls into itself are direct and can be inlined.
+    add_compile_options(-fno-stack-protector -fcf-protection=none -fno-semantic-interposition)
+endif()
+
 if (HOST_ARCH MATCHES "(arm|aarch64)" AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT CMAKE_C_COMPILER_ID MATCHES "AppleClang|Clang")
     # gcc emits a clobber error for unwind.h DECLARE_ENV_PTR() in release mode on arm targets
     # so demote it to a warning in this case, but not on arm mac clang, because this flag does not exsist

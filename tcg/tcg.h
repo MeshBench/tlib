@@ -63,7 +63,7 @@ typedef uint64_t target_ulong __attribute__((aligned(TARGET_LONG_ALIGNMENT)));
 #define CPU_TEMP_BUF_NLONGS 128
 #define TCG_TARGET_REG_BITS HOST_LONG_BITS
 
-#define CPU_TLB_BITS 8
+#define CPU_TLB_BITS 12
 #define CPU_TLB_SIZE (1 << CPU_TLB_BITS)
 
 //// END

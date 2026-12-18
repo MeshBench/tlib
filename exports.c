@@ -323,6 +323,7 @@ EXC_INT_0(uint64_t, tlib_get_total_executed_instructions)
 
 void tlib_reset()
 {
+    phys_ram_memo_invalidate();
     tb_flush(cpu);
     tlb_flush(cpu, 1, false);
     if(unlikely(cpu->cpu_wfi_state_change_hook_present)) {
@@ -429,6 +430,7 @@ EXC_INT_0(uint32_t, tlib_get_page_size)
 
 void tlib_map_range(uint64_t start_addr, uint64_t length)
 {
+    phys_ram_memo_invalidate();
     ram_addr_t phys_offset = start_addr;
     ram_addr_t size = length;
     cpu_register_physical_memory(start_addr, size, phys_offset | IO_MEM_RAM);
@@ -438,6 +440,7 @@ EXC_VOID_2(tlib_map_range, uint64_t, start_addr, uint64_t, length)
 
 void tlib_unmap_range(uint64_t start, uint64_t end)
 {
+    phys_ram_memo_invalidate();
     uint64_t new_start;
 
     while(start <= end) {
@@ -1250,3 +1253,66 @@ uint64_t tlib_get_cpu_state_for_memory_transaction(CPUState *env, uint64_t addr,
 
 //  No exception wrapper for performance reasons, any callbacks called by cpu_get_state_for_memory_transaction
 //  must not let exceptions propagate
+
+MmioShadow mmio_shadows[MAX_MMIO_SHADOWS];
+int mmio_shadow_count;
+
+/* The model at that address promises to keep *value equal to what a 32-bit
+ * read of it returns, and that such a read has no side effect. Reads then
+ * skip the call into the model entirely; writes are untouched. */
+void tlib_add_mmio_shadow(uint64_t address, uint64_t value)
+{
+    for(int i = 0; i < mmio_shadow_count; i++) {
+        if(mmio_shadows[i].address == address) {
+            mmio_shadows[i].value = (volatile uint32_t *)(uintptr_t)value;
+            return;
+        }
+    }
+    if(mmio_shadow_count == MAX_MMIO_SHADOWS) {
+        return;
+    }
+    mmio_shadows[mmio_shadow_count].address = address;
+    mmio_shadows[mmio_shadow_count].value = (volatile uint32_t *)(uintptr_t)value;
+    mmio_shadow_count++;
+}
+
+EXC_VOID_2(tlib_add_mmio_shadow, uint64_t, address, uint64_t, value)
+
+uint64_t mmio_direct_writes[MAX_MMIO_SHADOWS];
+int mmio_direct_write_count;
+
+/* 32-bit writes to address then call tlib_mmio_direct_write with the index
+ * this returns, instead of going through the bus. -1 when the table is full. */
+int32_t tlib_add_mmio_direct_write(uint64_t address)
+{
+    for(int i = 0; i < mmio_direct_write_count; i++) {
+        if(mmio_direct_writes[i] == address) {
+            return i;
+        }
+    }
+    if(mmio_direct_write_count == MAX_MMIO_SHADOWS) {
+        return -1;
+    }
+    mmio_direct_writes[mmio_direct_write_count] = address;
+    return mmio_direct_write_count++;
+}
+
+EXC_INT_1(int32_t, tlib_add_mmio_direct_write, uint64_t, address)
+
+/* Where cpu_interrupt and cpu_reset_interrupt keep their state, so the host
+ * can raise and lower an interrupt line with the same two atomic operations
+ * instead of a call into this library for each edge. Both live as long as the
+ * CPU does. */
+uint64_t tlib_get_interrupt_request_address(void)
+{
+    return (uintptr_t)&cpu->interrupt_request;
+}
+
+EXC_INT_0(uint64_t, tlib_get_interrupt_request_address)
+
+uint64_t tlib_get_exit_request_address(void)
+{
+    return (uintptr_t)&cpu->exit_request;
+}
+
+EXC_INT_0(uint64_t, tlib_get_exit_request_address)

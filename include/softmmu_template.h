@@ -89,6 +89,11 @@ static inline DATA_TYPE glue(io_read, SUFFIX)(target_phys_addr_t physaddr, targe
 #elif SHIFT == 1
     res = tlib_read_word(physaddr, cpustate);
 #elif SHIFT == 2
+    for(int i = 0; i < mmio_shadow_count; i++) {
+        if(mmio_shadows[i].address == physaddr) {
+            return *mmio_shadows[i].value;
+        }
+    }
     res = tlib_read_double_word(physaddr, cpustate);
 #else
     res = tlib_read_quad_word(physaddr, cpustate);
@@ -393,6 +398,14 @@ static inline void glue(io_write, SUFFIX)(target_phys_addr_t physaddr, DATA_TYPE
     physaddr = (physaddr & TARGET_PAGE_MASK) + addr;
     cpu->mem_io_vaddr = addr;
     cpu->mem_io_pc = (uintptr_t)retaddr;
+#if SHIFT == 2
+    for(int i = 0; i < mmio_direct_write_count; i++) {
+        if(mmio_direct_writes[i] == physaddr) {
+            tlib_mmio_direct_write(i, val);
+            return;
+        }
+    }
+#endif
     uint64_t cpustate = cpu_get_state_for_memory_transaction(env, physaddr, ACCESS_DATA_STORE);
     /* TODO: added stuff */
 #if SHIFT <= 2

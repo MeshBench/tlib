@@ -78,6 +78,7 @@ typedef enum {
 #define TCG_TARGET_CALL_STACK_OFFSET 0
 
 //  Optional instructions, all disabled for mvp version
+#define TCG_TARGET_HAS_goto_ptr 0
 #define TCG_TARGET_HAS_andc_i32                              0
 #define TCG_TARGET_HAS_bswap16_i32                           0
 #define TCG_TARGET_HAS_bswap32_i32                           0

@@ -97,7 +97,12 @@ typedef uint64_t target_ulong __attribute__((aligned(TARGET_LONG_ALIGNMENT)));
 #define MMU_EXTERNAL_FAULT  0x10006 /* cpu should exit to process the external mmu handler */
 #define EXCP_LOCKUP         0x10007 /* ARM M-profile Lockup state entered */
 
-#define TB_JMP_CACHE_BITS 12
+/* 16 bits, not 12: the hash keeps TB_JMP_PAGE_BITS (half of these) for the
+   position within a page, and with Thumb code on 1 KB pages 12 bits gave 64
+   slots for 512 possible entry points. Hot blocks of one page kept evicting
+   each other, sending ~550 lookups per emulated millisecond down the slow
+   path on a FreeRTOS nRF52840 firmware; at 16 it is ~6. */
+#define TB_JMP_CACHE_BITS 14
 #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
 
 #define DEFAULT_EXTERNAL_MMU_RANGE_COUNT 16
@@ -114,7 +119,7 @@ typedef uint64_t target_ulong __attribute__((aligned(TARGET_LONG_ALIGNMENT)));
 #define TB_JMP_ADDR_MASK (TB_JMP_PAGE_SIZE - 1)
 #define TB_JMP_PAGE_MASK (TB_JMP_CACHE_SIZE - TB_JMP_PAGE_SIZE)
 
-#define CPU_TLB_BITS 8
+#define CPU_TLB_BITS 12
 #define CPU_TLB_SIZE (1 << CPU_TLB_BITS)
 
 #if HOST_LONG_BITS == 32 && TARGET_LONG_BITS == 32
@@ -230,6 +235,7 @@ enum block_interrupt_cause {
     uint32_t interrupt_request;                                                \
     volatile sig_atomic_t exit_request;                                        \
     int tb_restart_request;                                                    \
+    int tb_flush_request;                                                      \
     int tb_interrupt_request_from_callback;                                    \
     int tb_interrupt_exception_from_callback;                                  \
                                                                                \

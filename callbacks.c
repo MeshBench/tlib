@@ -46,6 +46,8 @@ DEFAULT_VOID_HANDLER3(void tlib_write_word, uint64_t address, uint64_t value, ui
 
 DEFAULT_VOID_HANDLER3(void tlib_write_double_word, uint64_t address, uint64_t value, uint64_t cpustate)
 
+DEFAULT_VOID_HANDLER2(void tlib_mmio_direct_write, int32_t index, uint32_t value)
+
 DEFAULT_VOID_HANDLER3(void tlib_write_quad_word, uint64_t address, uint64_t value, uint64_t cpustate)
 
 DEFAULT_INT_HANDLER1(uint64_t tlib_get_total_elapsed_cycles, void);

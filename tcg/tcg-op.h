@@ -231,6 +231,15 @@ static inline void tcg_gen_op1_i64(TCGOpcode opc, TCGv_i64 arg1)
     *gen_opparam_ptr++ = GET_TCGV_I64(arg1);
 }
 
+static inline void tcg_gen_op1i(TCGOpcode opc, TCGArg arg1);
+
+#if TCG_TARGET_HAS_goto_ptr && TCG_TARGET_REG_BITS == 64
+static inline void tcg_gen_goto_ptr(TCGv_ptr ptr)
+{
+    tcg_gen_op1_i64(INDEX_op_goto_ptr, MAKE_TCGV_I64(GET_TCGV_PTR(ptr)));
+}
+#endif
+
 static inline void tcg_gen_op1i(TCGOpcode opc, TCGArg arg1)
 {
     tcg_gen_op0(opc);
